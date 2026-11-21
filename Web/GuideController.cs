@@ -27,9 +27,11 @@ public sealed class GuideController : ControllerBase
     private readonly GuideService _guideService;
     private readonly ProviderSync _providers;
     private readonly INetworkManager _network;
+    private readonly IdCheck _idCheck;
 
-    public GuideController(GuideService guideService, ProviderSync providers, INetworkManager network)
+    public GuideController(GuideService guideService, ProviderSync providers, INetworkManager network, IdCheck idCheck)
     {
+        _idCheck = idCheck;
         _guideService = guideService;
         _providers = providers;
         _network = network;
@@ -163,6 +165,90 @@ public sealed class GuideController : ControllerBase
         }
 
         return Ok(Statuses());
+    }
+
+    /// <summary>
+    /// Jellyfin guide providers reading a guide directly whose numbered episodes have no ids
+    /// (the settings page's "later seasons are skipped" warning).
+    /// </summary>
+    [HttpGet("Providers/MissingIds")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<List<IdCheck.Finding>>> MissingIds(CancellationToken cancellationToken) =>
+        Ok(await _idCheck.FindAsync(cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
+    /// "Fix": adds an XMLTV source copying the provider's guide with episode ids made, and
+    /// points that provider at the copy (its channel mappings and tuners stay).
+    /// </summary>
+    [HttpPost("Providers/{providerId}/FixIds")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public async Task<ActionResult<List<string>>> FixIds([FromRoute] string providerId)
+    {
+        var plugin = Plugin.Instance;
+        var provider = _idCheck.Provider(providerId);
+        if (plugin is null || provider is null)
+        {
+            return NotFound("That guide provider doesn't read a guide directly.");
+        }
+
+        var cfg = plugin.Configuration;
+        if (cfg.Sources.Any(s => s.Type == GuideSource.Xmltv && string.Equals(s.Url.Trim().TrimEnd('/'), provider.Path.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
+        {
+            return Conflict("A guide source already reads that address: edit it and tick \"Make an episode id where the guide has none\".");
+        }
+
+        var tuners = provider.EnableAllTuners ? _providers.Tuners().Select(t => t.Id).ToArray() : provider.EnabledTuners;
+        var name = _providers.Tuners().Where(t => tuners.Contains(t.Id)).Select(t => t.Name).FirstOrDefault()
+            ?? (Uri.TryCreate(provider.Path, UriKind.Absolute, out var u) ? "Guide at " + u.Authority : "Guide");
+        var source = new GuideSource
+        {
+            Id = UniqueId(cfg, name),
+            Name = name,
+            Type = GuideSource.Xmltv,
+            Url = provider.Path.Trim(),
+            Clean = true,
+            CleanYears = true,
+            CleanIds = true,
+            MakeIds = true,
+            ManageProvider = true,
+            TakeOverOriginal = true,
+            Tuners = tuners,
+            ProviderId = provider.Id
+        };
+        cfg.Sources = cfg.Sources.Append(source).ToArray();
+        if (!cfg.ManagedProviderIds.Contains(provider.Id))
+        {
+            cfg.ManagedProviderIds = cfg.ManagedProviderIds.Append(provider.Id).ToArray();
+        }
+
+        try
+        {
+            var changes = await _providers.ApplyAsync(plugin, Base()).ConfigureAwait(false);
+            changes.Insert(0, $"Added guide source \"{name}\" (episode ids made)");
+            return Ok(changes);
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, "Couldn't update Jellyfin's guide providers: " + ex.Message);
+        }
+    }
+
+    private static string UniqueId(PluginConfiguration cfg, string name)
+    {
+        var slug = System.Text.RegularExpressions.Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
+        if (slug.Length == 0 || !char.IsLetterOrDigit(slug[0]))
+        {
+            slug = "guide";
+        }
+
+        slug = slug.Length > 32 ? slug[..32].TrimEnd('-') : slug;
+        var id = slug;
+        for (var n = 2; cfg.Sources.Any(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)); n++)
+        {
+            id = slug + "-" + n;
+        }
+
+        return id;
     }
 
     private SourceStatus[] Statuses()

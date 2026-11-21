@@ -1,5 +1,9 @@
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -30,6 +34,11 @@ namespace Jellyfin.Plugin.JellyDvrGuides.Guides;
 /// Copying the tms id into a <c>dd_progid</c> entry gives Jellyfin the real, cross-channel
 /// episode id — the same thing its Schedules Direct provider uses as ShowId.
 ///
+/// Third fix, for guides with no ids at all (BroadcastHub's Plex live, FastChannels): a numbered
+/// episode with no dd_progid gets a made-up one, "EPJD" + a hash of the show, season and episode
+/// (plus the episode title when there's no season), so each episode has its own ShowId and the
+/// same episode always gets the same id. The letters keep it from passing for a Gracenote id.
+///
 /// Streams the document: each <c>&lt;programme&gt;</c> is materialised on its own (the
 /// date comes after the title, so it can't be done token by token) and everything else is
 /// copied straight through, so a 14-day, ~30k-programme, ~28 MB guide never sits in memory
@@ -47,12 +56,23 @@ public static class GuideCleaner
         @"^(EP|MV|SH|SP)\d{8,}$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    public sealed record CleanResult(int Programmes, int TitlesCleaned, int ProgramIdsAdded, IReadOnlyList<string> Samples);
+    public sealed record CleanResult(int Programmes, int TitlesCleaned, int ProgramIdsAdded, IReadOnlyList<string> Samples, int IdsMade = 0, int WithoutIds = 0)
+    {
+        /// <summary>
+        /// Later-season episodes without an id that share an episode number with another season
+        /// of the same show: the ones Jellyfin cancels as duplicates (counted before ids are made).
+        /// </summary>
+        public int Clashes { get; init; }
+
+        /// <summary>The shows those are in (up to 12, by name).</summary>
+        public IReadOnlyList<string> ClashShows { get; init; } = Array.Empty<string>();
+    }
 
     /// <param name="stripYears">Remove a year already in a title (the first fix).</param>
     /// <param name="copyIds">Copy tms ids to dd_progid (the second fix). Both off: the guide passes
     /// through unchanged, only checked and counted.</param>
-    public static CleanResult Clean(Stream input, Stream output, CancellationToken cancellationToken, bool stripYears = true, bool copyIds = true)
+    /// <param name="makeIds">Make an id for a numbered episode that has none (the third fix).</param>
+    public static CleanResult Clean(Stream input, Stream output, CancellationToken cancellationToken, bool stripYears = true, bool copyIds = true, bool makeIds = false)
     {
         var readerSettings = new XmlReaderSettings
         {
@@ -72,7 +92,11 @@ public static class GuideCleaner
         int programmes = 0;
         int cleaned = 0;
         int idsAdded = 0;
+        int idsMade = 0;
+        int withoutIds = 0;
         var samples = new List<string>();
+        var seasonsOf = new Dictionary<(string Show, string Episode), HashSet<string>>();
+        var showNames = new Dictionary<string, string>();
 
         using var reader = XmlReader.Create(input, readerSettings);
         using var writer = XmlWriter.Create(output, writerSettings);
@@ -116,6 +140,27 @@ public static class GuideCleaner
                         idsAdded++;
                     }
 
+                    if (!HasProgramId(programme) && EpisodeKey(programme) is { } key)
+                    {
+                        withoutIds++;
+                        var parts = key.Split('|');
+                        if (parts[1].Length > 0)
+                        {
+                            if (!seasonsOf.TryGetValue((parts[0], parts[2]), out var seasons))
+                            {
+                                seasonsOf[(parts[0], parts[2])] = seasons = new HashSet<string>();
+                            }
+
+                            seasons.Add(parts[1]);
+                            showNames.TryAdd(parts[0], programme.Element("title")!.Value.Trim());
+                        }
+                        if (makeIds)
+                        {
+                            programme.Add(new XElement("episode-num", new XAttribute("system", "dd_progid"), MadeId(key)));
+                            idsMade++;
+                        }
+                    }
+
                     programme.WriteTo(writer);
                 }
                 else
@@ -130,8 +175,115 @@ public static class GuideCleaner
         writer.WriteEndDocument();
         writer.Flush();
 
-        return new CleanResult(programmes, cleaned, idsAdded, samples);
+        var clashing = seasonsOf.Where(kv => kv.Value.Count > 1).ToList();
+        return new CleanResult(programmes, cleaned, idsAdded, samples, idsMade, withoutIds)
+        {
+            Clashes = clashing.Sum(kv => kv.Value.Count - 1),
+            ClashShows = clashing.Select(kv => showNames[kv.Key.Show]).Distinct().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(12).ToList()
+        };
     }
+
+    private static bool HasProgramId(XElement programme)
+    {
+        foreach (var num in programme.Elements("episode-num"))
+        {
+            if ((string?)num.Attribute("system") == "dd_progid" && num.Value.Trim().Length > 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// What makes the episode the episode: show, season and episode number (from xmltv_ns, else
+    /// onscreen "S01E02"), plus the episode title when there's no season. Null when it has no
+    /// episode number: Jellyfin's own fallback handles those fine (title + episode title).
+    /// </summary>
+    internal static string? EpisodeKey(XElement programme)
+    {
+        var title = programme.Element("title")?.Value.Trim();
+        if (string.IsNullOrEmpty(title))
+        {
+            return null;
+        }
+
+        int? season = null, episode = null;
+        foreach (var num in programme.Elements("episode-num"))
+        {
+            var system = (string?)num.Attribute("system");
+            var text = num.Value.Trim();
+            if (system == "xmltv_ns")
+            {
+                var parts = text.Split('.');
+                if (parts.Length >= 2)
+                {
+                    if (TryNumber(parts[0], out var s))
+                    {
+                        season = s + 1;
+                    }
+
+                    if (TryNumber(parts[1], out var e))
+                    {
+                        episode = e + 1;
+                    }
+                }
+            }
+            else if (system == "onscreen" && episode is null)
+            {
+                var m = OnScreen.Match(text);
+                if (m.Success)
+                {
+                    if (m.Groups["s"].Success)
+                    {
+                        season ??= int.Parse(m.Groups["s"].Value, CultureInfo.InvariantCulture);
+                    }
+
+                    episode = int.Parse(m.Groups["e"].Value, CultureInfo.InvariantCulture);
+                }
+            }
+        }
+
+        if (episode is null or <= 0)
+        {
+            return null;
+        }
+
+        var key = Normalize(title) + "|" + (season?.ToString(CultureInfo.InvariantCulture) ?? string.Empty) + "|" + episode.Value.ToString(CultureInfo.InvariantCulture);
+        if (season is null)
+        {
+            key += "|" + Normalize(programme.Element("sub-title")?.Value ?? string.Empty);
+        }
+
+        return key;
+    }
+
+    /// <summary>"EPJD" + 16 hex characters; never ends in 0000 (Jellyfin reads that as a whole show).</summary>
+    internal static string MadeId(string key)
+    {
+        var hex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16];
+        if (hex.EndsWith("0000", StringComparison.Ordinal))
+        {
+            hex = hex[..15] + "1";
+        }
+
+        return "EPJD" + hex;
+    }
+
+    // "0" or "0/12" (number of total), as xmltv_ns writes them.
+    private static bool TryNumber(string part, out int value)
+    {
+        var text = part.Split('/')[0].Trim();
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static string Normalize(string text) =>
+        Regex.Replace(text.Trim().ToLowerInvariant(), @"\s+", " ");
+
+    private static readonly Regex OnScreen = new(
+        @"^\s*(?:S(?<s>\d+)\s*)?E(?<e>\d+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static bool AddProgramId(XElement programme)
     {

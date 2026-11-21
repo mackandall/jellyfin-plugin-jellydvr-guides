@@ -40,6 +40,18 @@ public class GuideSource
     public bool CleanIds { get; set; } = true;
 
     /// <summary>
+    /// Make an id for a numbered episode that has none. Without one Jellyfin gives every show's
+    /// "episode N" the same ShowId and cancels later seasons as duplicates of season 1.
+    /// </summary>
+    public bool MakeIds { get; set; } = true;
+
+    /// <summary>
+    /// With <see cref="ManageProvider"/>: a Jellyfin guide provider that reads <see cref="Url"/>
+    /// directly is pointed here instead of adding a second one (its channel mappings stay).
+    /// </summary>
+    public bool TakeOverOriginal { get; set; } = true;
+
+    /// <summary>
     /// Schedules Direct: write only the channel numbers <see cref="Tuners"/> have (a lineup has
     /// hundreds more, and Jellyfin re-reads the whole guide for every channel it refreshes).
     /// </summary>

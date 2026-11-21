@@ -147,6 +147,12 @@ public sealed class ProviderSync
             var existing = Match(providers, source, i);
             var info = existing is null ? NewProvider(template) : Copy(existing);
             var tuners = source.Tuners.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct().ToArray();
+            if (tuners.Length == 0 && existing is not null && !existing.EnableAllTuners)
+            {
+                // Taken over without tuners ticked: keep the ones it was for.
+                tuners = existing.EnabledTuners;
+                source.Tuners = tuners;
+            }
             if (existing is not null && existing.Path == address && !existing.EnableAllTuners
                 && existing.EnabledTuners.OrderBy(t => t).SequenceEqual(tuners.OrderBy(t => t)))
             {
@@ -212,10 +218,20 @@ public sealed class ProviderSync
         var legacy = LegacyFeed(source, index);
         return list.FirstOrDefault(p => !string.IsNullOrEmpty(source.ProviderId) && p.Id == source.ProviderId)
             ?? list.FirstOrDefault(p => SamePath(p.Path, "JellyDvrGuides/guide/" + source.Id + ".xml") || SamePath(p.Path, "XmltvCleaner/guide/" + source.Id + ".xml"))
-            ?? list.FirstOrDefault(p => SamePath(p.Path, legacy == 1 ? "XmltvCleaner/guide.xml" : $"XmltvCleaner/guide{legacy}.xml"));
+            ?? list.FirstOrDefault(p => SamePath(p.Path, legacy == 1 ? "XmltvCleaner/guide.xml" : $"XmltvCleaner/guide{legacy}.xml"))
+            ?? (source.ManageProvider && source.TakeOverOriginal ? Original(list, source) : null);
 
         static bool SamePath(string? path, string tail) =>
             path is not null && path.EndsWith("/" + tail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A provider reading the source's own address directly (what "take over" points here).</summary>
+    internal static ListingsProviderInfo? Original(IEnumerable<ListingsProviderInfo> providers, GuideSource source)
+    {
+        var url = source.Url.Trim();
+        return url.Length == 0 || source.Type != GuideSource.Xmltv
+            ? null
+            : providers.FirstOrDefault(p => p.Type == "xmltv" && string.Equals(p.Path?.Trim().TrimEnd('/'), url.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
     }
 
     // Which pre-sources address (1 = guide.xml, 2 = guide2.xml…) means this source: the one

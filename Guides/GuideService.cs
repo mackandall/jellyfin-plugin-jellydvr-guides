@@ -58,7 +58,9 @@ public sealed class GuideService
         string? LastError,
         DateTime? LastErrorUtc,
         int Channels = 0,
-        int ChannelsInLineup = 0);
+        int ChannelsInLineup = 0,
+        int IdsMade = 0,
+        int WithoutIds = 0);
 
     public static GuideSource? Find(PluginConfiguration cfg, string id) =>
         cfg.Sources.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -241,7 +243,7 @@ public sealed class GuideService
                     // XmlReader over a network stream is synchronous; run it off the
                     // request thread. Cleaning off: passed through, only checked and counted.
                     result = await Task.Run(
-                            () => GuideCleaner.Clean(input, output, timeout.Token, source.Clean && source.CleanYears, source.Clean && source.CleanIds),
+                            () => GuideCleaner.Clean(input, output, timeout.Token, source.Clean && source.CleanYears, source.Clean && source.CleanIds, source.Clean && source.MakeIds),
                             timeout.Token)
                         .ConfigureAwait(false);
                 }
@@ -266,9 +268,9 @@ public sealed class GuideService
         }
 
         sw.Stop();
-        SetStatus(source.Id, new RefreshStatus(DateTime.UtcNow, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.Samples, sw.ElapsedMilliseconds, null, null));
+        SetStatus(source.Id, new RefreshStatus(DateTime.UtcNow, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.Samples, sw.ElapsedMilliseconds, null, null, IdsMade: result.IdsMade, WithoutIds: result.WithoutIds));
         _logger.LogInformation(
-            "Fetched guide {Source}: {Programmes} programmes, {Cleaned} titles had a duplicate year stripped, {Ids} tms ids copied to dd_progid ({Ms} ms)",
-            source.Id, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, sw.ElapsedMilliseconds);
+            "Fetched guide {Source}: {Programmes} programmes, {Cleaned} titles had a duplicate year stripped, {Ids} tms ids copied to dd_progid, {Made} episode ids made ({Ms} ms)",
+            source.Id, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.IdsMade, sw.ElapsedMilliseconds);
     }
 }

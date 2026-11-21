@@ -21,6 +21,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<TunerChannels>();
         serviceCollection.AddSingleton<GuideService>();
         serviceCollection.AddSingleton<ProviderSync>();
+        serviceCollection.AddSingleton<IdCheck>();
 
         // Jellyfin builds its MVC ApplicationPartManager from its own assembly before any
         // plugin loads and never re-scans, so a plugin's controllers are silently absent

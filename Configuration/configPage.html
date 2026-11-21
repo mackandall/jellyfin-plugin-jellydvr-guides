@@ -42,6 +42,10 @@
         #JellyDvrGuidesConfigPage .jg-buttons > div { display: flex; gap: .6em; }
         #JellyDvrGuidesConfigPage .jg-buttons button { margin: 0; }
         #JellyDvrGuidesConfigPage code { word-break: break-all; }
+        #JellyDvrGuidesConfigPage .jg-warn { padding: .9em 1.1em; margin-bottom: 1em; border-radius: 8px; background: rgba(242,197,107,.12); border: 1px solid rgba(242,197,107,.45); }
+        #JellyDvrGuidesConfigPage .jg-warn h3 { margin: 0 0 .4em; font-size: 1.05em; color: #f6d99a; }
+        #JellyDvrGuidesConfigPage .jg-warn p { margin: .3em 0; }
+        #JellyDvrGuidesConfigPage .jg-warn .jg-fixrow { display: flex; flex-wrap: wrap; align-items: center; gap: .6em; margin-top: .5em; }
     </style>
     <div data-role="content">
         <div class="content-primary">
@@ -54,6 +58,7 @@
                         limited to the tuners it's for. Jellyfin never contacts the sources itself: an XMLTV source is
                         fetched at most every few minutes (General, below), Schedules Direct once a day.
                     </div>
+                    <div id="MissingIds" class="jg-warn" hidden></div>
                     <div id="Sources"></div>
                     <button id="AddSource" type="button" is="emby-button" class="raised"><span>+ Add guide source</span></button>
                     <div id="ApplyResult" class="fieldDescription" style="margin-top:.6em;"></div>
@@ -144,7 +149,8 @@
                     <label class="jg-check"><input id="SrcClean" type="checkbox" /><span><b>Clean this guide</b><br /><span class="fieldDescription">For guides Jellyfin misreads. Channels DVR's needs it.</span></span></label>
                     <div id="SrcCleanOptions" class="jg-indent">
                         <label class="jg-check"><input id="SrcCleanYears" type="checkbox" /><span>Remove a year already in a movie title <span class="fieldDescription">(no more "Movie (2001) (2001)")</span></span></label>
-                        <label class="jg-check"><input id="SrcCleanIds" type="checkbox" /><span>Give Jellyfin the Gracenote episode ids <span class="fieldDescription">(stops episodes being skipped as duplicates)</span></span></label>
+                        <label class="jg-check"><input id="SrcCleanIds" type="checkbox" /><span>Give Jellyfin the Gracenote episode ids <span class="fieldDescription">(when the guide has them: Channels DVR's does)</span></span></label>
+                        <label class="jg-check"><input id="SrcMakeIds" type="checkbox" /><span>Make an episode id where the guide has none <span class="fieldDescription">(built from the show, season and episode, so later seasons aren't cancelled as duplicates of season 1; repeats still count once)</span></span></label>
                     </div>
                 </div>
             </div>
@@ -176,6 +182,7 @@
                 <div id="SrcTuners" class="jg-tuners"></div>
                 <div style="border-top:1px solid rgba(255,255,255,.08);margin:.6em 0 .2em;"></div>
                 <label class="jg-check"><input id="SrcManage" type="checkbox" /><span>Add it to Jellyfin's guide providers for me<br /><span class="fieldDescription">Creates (or updates) the XMLTV guide provider pointing here, for the tuners ticked above only.</span></span></label>
+                <label id="SrcTakeOverRow" class="jg-check"><input id="SrcTakeOver" type="checkbox" /><span>Take over the provider that reads the original address<br /><span class="fieldDescription">A Jellyfin guide provider reading this XMLTV address directly is pointed here instead of adding a second one. Its channel mappings stay.</span></span></label>
                 <label id="SrcOnlyTunerRow" class="jg-check"><input id="SrcOnlyTuner" type="checkbox" /><span>Leave out channels these tuners don't have<br /><span class="fieldDescription">A lineup lists hundreds of channels your tuners may not carry, and Jellyfin re-reads the whole guide for every channel it refreshes.</span></span></label>
             </div>
 

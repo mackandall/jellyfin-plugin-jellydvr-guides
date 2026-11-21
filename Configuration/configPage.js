@@ -74,6 +74,7 @@ export default function (view) {
                 var fixes = [];
                 if (s.Clean && s.CleanYears) { fixes.push("doubled movie years"); }
                 if (s.Clean && s.CleanIds) { fixes.push("Gracenote ids for Jellyfin"); }
+                if (s.Clean && s.MakeIds !== false) { fixes.push("episode ids made where missing"); }
                 left.appendChild(el("div", "jg-sub", fixes.length ? "Cleaning: " + fixes.join(" · ") : "Passed through as it is"));
             }
             head.appendChild(left);
@@ -143,6 +144,7 @@ export default function (view) {
                 if (f.ChannelsInLineup) { bits.splice(1, 0, f.Channels + " of " + f.ChannelsInLineup + " channels"); }
                 if (f.TitlesCleaned) { bits.push(f.TitlesCleaned.toLocaleString() + " years removed"); }
                 if (f.ProgramIdsAdded) { bits.push(f.ProgramIdsAdded.toLocaleString() + " ids added"); }
+                if (f.IdsMade) { bits.push(f.IdsMade.toLocaleString() + " episode ids made"); }
                 row(isSd ? "Guide written" : "Last fetch", bits.join(" · "));
             } else {
                 row(isSd ? "Guide written" : "Last fetch", "Not since the server started");
@@ -168,13 +170,14 @@ export default function (view) {
         q("#SrcCleanOptions").hidden = !q("#SrcClean").checked;
         q("#SrcAddress").textContent = ApiClient.getUrl("JellyDvrGuides/guide/" + (q("#SrcId").value || "…") + ".xml");
         q("#SrcOnlyTunerRow").hidden = !isSd;
+        q("#SrcTakeOverRow").hidden = isSd;
     }
 
     function openDialog(index) {
         editing = index;
         var s = index >= 0 ? config.Sources[index] : {
             Id: "", Name: "", Type: "xmltv", Url: "", Lineup: "", Days: 14,
-            Clean: true, CleanYears: true, CleanIds: true, ManageProvider: true, OnlyTunerChannels: true, NumberlessAsSeries: true, Tuners: []
+            Clean: true, CleanYears: true, CleanIds: true, MakeIds: true, TakeOverOriginal: true, ManageProvider: true, OnlyTunerChannels: true, NumberlessAsSeries: true, Tuners: []
         };
         q("#SourceDialogTitle").textContent = index >= 0 ? "Edit guide source" : "Add guide source";
         q("#SrcName").value = s.Name || "";
@@ -183,6 +186,8 @@ export default function (view) {
         q("#SrcClean").checked = s.Clean !== false;
         q("#SrcCleanYears").checked = s.CleanYears !== false;
         q("#SrcCleanIds").checked = s.CleanIds !== false;
+        q("#SrcMakeIds").checked = s.MakeIds !== false;
+        q("#SrcTakeOver").checked = s.TakeOverOriginal !== false;
         q("#SrcDays").value = s.Days || 14;
         q("#SrcId").value = s.Id || "";
         q("#SrcId").dataset.auto = index >= 0 ? "" : "1";
@@ -245,6 +250,8 @@ export default function (view) {
             Clean: !isSd && q("#SrcClean").checked,
             CleanYears: q("#SrcCleanYears").checked,
             CleanIds: q("#SrcCleanIds").checked,
+            MakeIds: q("#SrcMakeIds").checked,
+            TakeOverOriginal: !isSd && q("#SrcTakeOver").checked,
             ManageProvider: q("#SrcManage").checked,
             OnlyTunerChannels: q("#SrcOnlyTuner").checked,
             NumberlessAsSeries: q("#SrcNumberless").checked,
@@ -403,9 +410,48 @@ export default function (view) {
         });
     }
 
+    // ---- guides Jellyfin reads directly that have no episode ids ----
+
+    function checkMissingIds() {
+        var box = q("#MissingIds");
+        return api("GET", "Providers/MissingIds").then(function (found) {
+            box.innerHTML = "";
+            found = (found || []).filter(function (f) { return !f.Error; });
+            box.hidden = !found.length;
+            if (!found.length) { return; }
+            var clashing = found.filter(function (f) { return f.Clashes > 0; });
+            box.appendChild(el("h3", null, found.length === 1
+                ? "A guide in Jellyfin has no episode ids" + (clashing.length ? ", so later seasons are skipped as \u201calready recorded\u201d." : ".")
+                : found.length + " guides in Jellyfin have no episode ids" + (clashing.length ? ", so later seasons are skipped as \u201calready recorded\u201d." : ".")));
+            box.appendChild(el("p", "fieldDescription", "Without an id, Jellyfin treats every \u201cepisode 1\u201d of a show as the same episode, so a series rule records S1E1 and cancels S2E1 and S3E1. Fixing a guide adds a source that copies it with ids made, and points Jellyfin's provider at the copy (channel mappings stay). The next guide refresh brings cancelled airings back."));
+            found.forEach(function (f) {
+                var names = f.Tuners.map(tunerName).join(", ") || "all tuners";
+                var row = el("div", "jg-fixrow");
+                var text = f.Path + " (" + names + "): " + f.WithoutIds.toLocaleString() + " of " + f.Programmes.toLocaleString() + " programmes without an id";
+                if (f.Clashes) { text += "; " + f.Clashes.toLocaleString() + " later-season episodes clash in " + f.Shows.join(", "); }
+                row.appendChild(el("span", null, text));
+                var fix = el("button", "raised emby-button", "Fix this guide");
+                fix.type = "button";
+                fix.addEventListener("click", function () {
+                    fix.disabled = true;
+                    Dashboard.showLoadingMsg();
+                    api("POST", "Providers/" + encodeURIComponent(f.ProviderId) + "/FixIds").then(function (changes) {
+                        q("#ApplyResult").textContent = (changes || []).join(". ");
+                        return reload().then(checkMissingIds);
+                    }).catch(function (e) {
+                        fix.disabled = false;
+                        errorText(e).then(function (t) { q("#ApplyResult").textContent = t || "Couldn't fix that guide."; });
+                    }).finally(function () { Dashboard.hideLoadingMsg(); });
+                });
+                row.appendChild(fix);
+                box.appendChild(row);
+            });
+        }).catch(function () { box.hidden = true; });
+    }
+
     page.addEventListener("viewshow", function () {
         Dashboard.showLoadingMsg();
-        reload().finally(function () { Dashboard.hideLoadingMsg(); });
+        reload().finally(function () { Dashboard.hideLoadingMsg(); checkMissingIds(); });
     });
 
     q("#JellyDvrGuidesConfigForm").addEventListener("submit", function (e) {
