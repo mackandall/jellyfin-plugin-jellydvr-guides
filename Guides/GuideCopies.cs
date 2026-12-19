@@ -52,6 +52,7 @@ public sealed partial class GuideCopies
     private static string Signature(GuideSource s, ISet<string>? numbers) =>
         string.Join('|', s.Type, s.Url.Trim(), s.Lineup.Trim(), s.Days, s.Clean, s.CleanYears, s.CleanIds, s.NumberlessAsSeries)
         + (s.Clean && s.MakeIds ? "|ids" : string.Empty)
+        + (s.Clean && s.NumbersFromTvMaze ? "|tvmaze" : string.Empty)
         + (numbers is null ? string.Empty : "|" + string.Join(',', numbers.OrderBy(n => n, StringComparer.Ordinal)));
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]*$")]

@@ -35,12 +35,14 @@ public sealed class GuideService
     private readonly SdUpdater _sd;
     private readonly TunerChannels _tunerChannels;
     private readonly GuideCopies _copies;
+    private readonly EpisodeNumbers _episodeNumbers;
     private readonly ILogger<GuideService> _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly Dictionary<string, RefreshStatus> _statuses = new(StringComparer.OrdinalIgnoreCase);
 
-    public GuideService(IHttpClientFactory httpClientFactory, GuideCopies copies, SdUpdater sd, TunerChannels tunerChannels, ILogger<GuideService> logger)
+    public GuideService(IHttpClientFactory httpClientFactory, GuideCopies copies, SdUpdater sd, TunerChannels tunerChannels, EpisodeNumbers episodeNumbers, ILogger<GuideService> logger)
     {
+        _episodeNumbers = episodeNumbers;
         _httpClientFactory = httpClientFactory;
         _copies = copies;
         _sd = sd;
@@ -60,7 +62,8 @@ public sealed class GuideService
         int Channels = 0,
         int ChannelsInLineup = 0,
         int IdsMade = 0,
-        int WithoutIds = 0);
+        int WithoutIds = 0,
+        int NumbersAdded = 0);
 
     public static GuideSource? Find(PluginConfiguration cfg, string id) =>
         cfg.Sources.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -221,6 +224,7 @@ public sealed class GuideService
 
         Directory.CreateDirectory(_copies.Directory);
         var tempPath = guidePath + ".tmp";
+        var rawPath = guidePath + ".download";
         var sw = Stopwatch.StartNew();
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -229,23 +233,61 @@ public sealed class GuideService
         GuideCleaner.CleanResult result;
         try
         {
-            using var response = await _httpClientFactory.CreateClient()
+            using (var response = await _httpClientFactory.CreateClient()
                 .GetAsync(source.Url.Trim(), HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-                .ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-
-            var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            await using (input.ConfigureAwait(false))
+                .ConfigureAwait(false))
             {
-                var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                await using (output.ConfigureAwait(false))
+                response.EnsureSuccessStatusCode();
+                var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                await using (input.ConfigureAwait(false))
                 {
-                    // XmlReader over a network stream is synchronous; run it off the
-                    // request thread. Cleaning off: passed through, only checked and counted.
-                    result = await Task.Run(
-                            () => GuideCleaner.Clean(input, output, timeout.Token, source.Clean && source.CleanYears, source.Clean && source.CleanIds, source.Clean && source.MakeIds),
-                            timeout.Token)
-                        .ConfigureAwait(false);
+                    var raw = new FileStream(rawPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await using (raw.ConfigureAwait(false))
+                    {
+                        await input.CopyToAsync(raw, timeout.Token).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            // Episode numbers from TVmaze first: they need the whole guide read once, and lookups
+            // (cached for a day) are made before the cleaning pass.
+            IReadOnlyDictionary<string, (int Season, int Episode)>? numbers = null;
+            if (source.Clean && source.NumbersFromTvMaze)
+            {
+                try
+                {
+                    var wanted = await Task.Run(
+                        () =>
+                        {
+                            using var read = File.OpenRead(rawPath);
+                            return EpisodeNumbers.Wanted(read, timeout.Token);
+                        },
+                        timeout.Token).ConfigureAwait(false);
+                    if (wanted.Count > 0)
+                    {
+                        numbers = await _episodeNumbers.LookupAsync(wanted, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Episode numbers for guide {Source} failed; cleaning it without", source.Id);
+                }
+            }
+
+            {
+                var input = File.OpenRead(rawPath);
+                await using (input.ConfigureAwait(false))
+                {
+                    var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await using (output.ConfigureAwait(false))
+                    {
+                        // XmlReader is synchronous; run it off the request thread. Cleaning off:
+                        // passed through, only checked and counted.
+                        result = await Task.Run(
+                                () => GuideCleaner.Clean(input, output, timeout.Token, source.Clean && source.CleanYears, source.Clean && source.CleanIds, source.Clean && source.MakeIds, numbers),
+                                timeout.Token)
+                            .ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -265,12 +307,17 @@ public sealed class GuideService
             {
                 File.Delete(tempPath);
             }
+
+            if (File.Exists(rawPath))
+            {
+                File.Delete(rawPath);
+            }
         }
 
         sw.Stop();
-        SetStatus(source.Id, new RefreshStatus(DateTime.UtcNow, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.Samples, sw.ElapsedMilliseconds, null, null, IdsMade: result.IdsMade, WithoutIds: result.WithoutIds));
+        SetStatus(source.Id, new RefreshStatus(DateTime.UtcNow, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.Samples, sw.ElapsedMilliseconds, null, null, IdsMade: result.IdsMade, WithoutIds: result.WithoutIds, NumbersAdded: result.NumbersAdded));
         _logger.LogInformation(
-            "Fetched guide {Source}: {Programmes} programmes, {Cleaned} titles had a duplicate year stripped, {Ids} tms ids copied to dd_progid, {Made} episode ids made ({Ms} ms)",
-            source.Id, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.IdsMade, sw.ElapsedMilliseconds);
+            "Fetched guide {Source}: {Programmes} programmes, {Cleaned} titles had a duplicate year stripped, {Ids} tms ids copied to dd_progid, {Made} episode ids made, {Numbers} episode numbers from TVmaze ({Ms} ms)",
+            source.Id, result.Programmes, result.TitlesCleaned, result.ProgramIdsAdded, result.IdsMade, result.NumbersAdded, sw.ElapsedMilliseconds);
     }
 }

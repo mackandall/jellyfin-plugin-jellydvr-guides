@@ -58,6 +58,9 @@ public static class GuideCleaner
 
     public sealed record CleanResult(int Programmes, int TitlesCleaned, int ProgramIdsAdded, IReadOnlyList<string> Samples, int IdsMade = 0, int WithoutIds = 0)
     {
+        /// <summary>Episodes given a number from TVmaze (see <see cref="EpisodeNumbers"/>).</summary>
+        public int NumbersAdded { get; init; }
+
         /// <summary>
         /// Later-season episodes without an id that share an episode number with another season
         /// of the same show: the ones Jellyfin cancels as duplicates (counted before ids are made).
@@ -72,7 +75,8 @@ public static class GuideCleaner
     /// <param name="copyIds">Copy tms ids to dd_progid (the second fix). Both off: the guide passes
     /// through unchanged, only checked and counted.</param>
     /// <param name="makeIds">Make an id for a numbered episode that has none (the third fix).</param>
-    public static CleanResult Clean(Stream input, Stream output, CancellationToken cancellationToken, bool stripYears = true, bool copyIds = true, bool makeIds = false)
+    /// <param name="numbers">Season and episode for programmes with an episode title but no number, by <see cref="EpisodeNumbers.Key"/>.</param>
+    public static CleanResult Clean(Stream input, Stream output, CancellationToken cancellationToken, bool stripYears = true, bool copyIds = true, bool makeIds = false, IReadOnlyDictionary<string, (int Season, int Episode)>? numbers = null)
     {
         var readerSettings = new XmlReaderSettings
         {
@@ -94,6 +98,7 @@ public static class GuideCleaner
         int idsAdded = 0;
         int idsMade = 0;
         int withoutIds = 0;
+        int numbersAdded = 0;
         var samples = new List<string>();
         var seasonsOf = new Dictionary<(string Show, string Episode), HashSet<string>>();
         var showNames = new Dictionary<string, string>();
@@ -133,6 +138,25 @@ public static class GuideCleaner
                         {
                             samples.Add(sample);
                         }
+                    }
+
+                    // Before the id is made, so the episode's id is built from its number.
+                    if (numbers is { Count: > 0 } && EpisodeNumbers.Wants(programme) is { } wants
+                        && numbers.TryGetValue(EpisodeNumbers.Key(wants.Show, wants.Title), out var number))
+                    {
+                        var at = programme.Element("episode-num");
+                        var num = new XElement("episode-num", new XAttribute("system", "xmltv_ns"),
+                            string.Create(CultureInfo.InvariantCulture, $"{number.Season - 1}.{number.Episode - 1}."));
+                        if (at is null)
+                        {
+                            programme.Add(num);
+                        }
+                        else
+                        {
+                            at.AddBeforeSelf(num);
+                        }
+
+                        numbersAdded++;
                     }
 
                     if (copyIds && AddProgramId(programme))
@@ -178,6 +202,7 @@ public static class GuideCleaner
         var clashing = seasonsOf.Where(kv => kv.Value.Count > 1).ToList();
         return new CleanResult(programmes, cleaned, idsAdded, samples, idsMade, withoutIds)
         {
+            NumbersAdded = numbersAdded,
             Clashes = clashing.Sum(kv => kv.Value.Count - 1),
             ClashShows = clashing.Select(kv => showNames[kv.Key.Show]).Distinct().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Take(12).ToList()
         };

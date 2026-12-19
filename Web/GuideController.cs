@@ -210,6 +210,7 @@ public sealed class GuideController : ControllerBase
             CleanYears = true,
             CleanIds = true,
             MakeIds = true,
+            NumbersFromTvMaze = true,
             ManageProvider = true,
             TakeOverOriginal = true,
             Tuners = tuners,

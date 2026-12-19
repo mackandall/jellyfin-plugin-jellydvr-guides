@@ -75,6 +75,7 @@ export default function (view) {
                 if (s.Clean && s.CleanYears) { fixes.push("doubled movie years"); }
                 if (s.Clean && s.CleanIds) { fixes.push("Gracenote ids for Jellyfin"); }
                 if (s.Clean && s.MakeIds !== false) { fixes.push("episode ids made where missing"); }
+                if (s.Clean && s.NumbersFromTvMaze !== false) { fixes.push("episode numbers from TVmaze"); }
                 left.appendChild(el("div", "jg-sub", fixes.length ? "Cleaning: " + fixes.join(" · ") : "Passed through as it is"));
             }
             head.appendChild(left);
@@ -177,7 +178,7 @@ export default function (view) {
         editing = index;
         var s = index >= 0 ? config.Sources[index] : {
             Id: "", Name: "", Type: "xmltv", Url: "", Lineup: "", Days: 14,
-            Clean: true, CleanYears: true, CleanIds: true, MakeIds: true, TakeOverOriginal: true, ManageProvider: true, OnlyTunerChannels: true, NumberlessAsSeries: true, Tuners: []
+            Clean: true, CleanYears: true, CleanIds: true, MakeIds: true, NumbersFromTvMaze: true, TakeOverOriginal: true, ManageProvider: true, OnlyTunerChannels: true, NumberlessAsSeries: true, Tuners: []
         };
         q("#SourceDialogTitle").textContent = index >= 0 ? "Edit guide source" : "Add guide source";
         q("#SrcName").value = s.Name || "";
@@ -187,6 +188,7 @@ export default function (view) {
         q("#SrcCleanYears").checked = s.CleanYears !== false;
         q("#SrcCleanIds").checked = s.CleanIds !== false;
         q("#SrcMakeIds").checked = s.MakeIds !== false;
+        q("#SrcNumbersFromTvMaze").checked = s.NumbersFromTvMaze !== false;
         q("#SrcTakeOver").checked = s.TakeOverOriginal !== false;
         q("#SrcDays").value = s.Days || 14;
         q("#SrcId").value = s.Id || "";
@@ -251,6 +253,7 @@ export default function (view) {
             CleanYears: q("#SrcCleanYears").checked,
             CleanIds: q("#SrcCleanIds").checked,
             MakeIds: q("#SrcMakeIds").checked,
+            NumbersFromTvMaze: q("#SrcNumbersFromTvMaze").checked,
             TakeOverOriginal: !isSd && q("#SrcTakeOver").checked,
             ManageProvider: q("#SrcManage").checked,
             OnlyTunerChannels: q("#SrcOnlyTuner").checked,

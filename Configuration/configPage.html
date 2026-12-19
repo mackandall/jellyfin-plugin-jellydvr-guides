@@ -151,6 +151,7 @@
                         <label class="jg-check"><input id="SrcCleanYears" type="checkbox" /><span>Remove a year already in a movie title <span class="fieldDescription">(no more "Movie (2001) (2001)")</span></span></label>
                         <label class="jg-check"><input id="SrcCleanIds" type="checkbox" /><span>Give Jellyfin the Gracenote episode ids <span class="fieldDescription">(when the guide has them: Channels DVR's does)</span></span></label>
                         <label class="jg-check"><input id="SrcMakeIds" type="checkbox" /><span>Make an episode id where the guide has none <span class="fieldDescription">(built from the show, season and episode, so later seasons aren't cancelled as duplicates of season 1; repeats still count once)</span></span></label>
+                        <label class="jg-check"><input id="SrcNumbersFromTvMaze" type="checkbox" /><span>Look up missing episode numbers on TVmaze <span class="fieldDescription">(for episodes with a title but no number, as on TV Everywhere guides: without one Jellyfin names the recording by date, and two episodes recorded the same day become one episode with two versions. Only an exact title match counts; each show is looked up once a day)</span></span></label>
                     </div>
                 </div>
             </div>

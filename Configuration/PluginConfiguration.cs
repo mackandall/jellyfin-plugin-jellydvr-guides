@@ -46,6 +46,13 @@ public class GuideSource
     public bool MakeIds { get; set; } = true;
 
     /// <summary>
+    /// Give a programme with an episode title but no number the season and episode TVmaze has
+    /// for that title. Without one Jellyfin names the recording by date, and two episodes
+    /// recorded the same day become one episode with two versions.
+    /// </summary>
+    public bool NumbersFromTvMaze { get; set; } = true;
+
+    /// <summary>
     /// With <see cref="ManageProvider"/>: a Jellyfin guide provider that reads <see cref="Url"/>
     /// directly is pointed here instead of adding a second one (its channel mappings stay).
     /// </summary>
