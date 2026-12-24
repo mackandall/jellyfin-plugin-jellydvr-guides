@@ -29,7 +29,7 @@ public static class SdGuideWriter
     /// lineup isn't in the local copy. With <paramref name="numberlessAsSeries"/>, episodes and
     /// shows without season/episode numbers get a stand-in one (see <see cref="IsSeries"/>).
     /// </summary>
-    public static (int Programmes, int Channels, int InLineup) Write(SdUpdater cache, string lineup, int days, string imageBase, Stream output, CancellationToken ct, ISet<string>? onlyNumbers = null, bool numberlessAsSeries = false)
+    public static (int Programmes, int Channels, int InLineup) Write(SdUpdater cache, string lineup, int days, string imageBase, Stream output, CancellationToken ct, ISet<string>? onlyNumbers = null, bool numberlessAsSeries = false, IReadOnlyList<Guides.ChannelFallback>? fallbacks = null, Func<string, string?>? guidePathOf = null)
     {
         var lineupPath = cache.LineupPath(lineup);
         if (!File.Exists(lineupPath))
@@ -66,6 +66,30 @@ public static class SdGuideWriter
             channels = channels.Where(c => onlyNumbers.Contains(TunerChannels.Normalize(c.Number))).ToList();
         }
 
+        // Channels the lineup lacks: a station from another lineup, or another guide's channel.
+        var copied = new List<(string Number, string Path, string ChannelId)>();
+        foreach (var f in fallbacks ?? Array.Empty<Guides.ChannelFallback>())
+        {
+            if (channels.Any(c => TunerChannels.Normalize(c.Number) == f.Number))
+            {
+                continue;
+            }
+
+            if (f.Station is { } st)
+            {
+                if (!stations.ContainsKey(st) && Guides.ChannelFallback.StationInfo(cache, st) is { } info)
+                {
+                    stations[st] = info;
+                }
+
+                channels.Add((f.Number, st));
+            }
+            else if (f.Source is { } src && f.ChannelId is { } cid && guidePathOf?.Invoke(src) is { } path && File.Exists(path))
+            {
+                copied.Add((f.Number, path, cid));
+            }
+        }
+
         var settings = new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true };
         using var w = XmlWriter.Create(output, settings);
         w.WriteStartDocument();
@@ -87,6 +111,22 @@ public static class SdGuideWriter
                 w.WriteStartElement("icon");
                 w.WriteAttributeString("src", logo);
                 w.WriteEndElement();
+            }
+
+            w.WriteEndElement();
+        }
+
+        foreach (var (number, path, cid) in copied)
+        {
+            w.WriteStartElement("channel");
+            w.WriteAttributeString("id", number);
+            w.WriteElementString("lcn", number);
+            foreach (var el in CopiedElements(path, "channel", cid, ct).Take(1).SelectMany(c => c.Elements()))
+            {
+                if (el.Name.LocalName is "display-name" or "icon")
+                {
+                    el.WriteTo(w);
+                }
             }
 
             w.WriteEndElement();
@@ -127,9 +167,44 @@ public static class SdGuideWriter
             }
         }
 
+        // Another guide's programmes, as they are, on this channel number.
+        foreach (var (number, path, cid) in copied)
+        {
+            foreach (var p in CopiedElements(path, "programme", cid, ct))
+            {
+                p.SetAttributeValue("channel", number);
+                p.WriteTo(w);
+                count++;
+            }
+        }
+
         w.WriteEndElement();
         w.WriteEndDocument();
-        return (count, channels.Count, inLineup);
+        return (count, channels.Count + copied.Count, inLineup);
+    }
+
+    // The <channel> (by id) or <programme> (by channel) elements of an XMLTV file, read as a stream.
+    private static IEnumerable<System.Xml.Linq.XElement> CopiedElements(string path, string name, string channelId, CancellationToken ct)
+    {
+        using var stream = File.OpenRead(path);
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, IgnoreWhitespace = true });
+        reader.MoveToContent();
+        while (!reader.EOF)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (reader.NodeType == XmlNodeType.Element && reader.LocalName == name)
+            {
+                var e = (System.Xml.Linq.XElement)System.Xml.Linq.XNode.ReadFrom(reader);
+                if ((string?)e.Attribute(name == "channel" ? "id" : "channel") == channelId)
+                {
+                    yield return e;
+                }
+            }
+            else
+            {
+                reader.Read();
+            }
+        }
     }
 
     private static void WriteProgramme(XmlWriter w, string channel, string id, DateTime start, JsonObject air, JsonObject? d, string imageBase, bool numberlessAsSeries)

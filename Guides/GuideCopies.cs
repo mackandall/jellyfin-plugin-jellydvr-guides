@@ -51,6 +51,9 @@ public sealed partial class GuideCopies
     // next request.
     private static string Signature(GuideSource s, ISet<string>? numbers) =>
         string.Join('|', s.Type, s.Url.Trim(), s.Lineup.Trim(), s.Days, s.Clean, s.CleanYears, s.CleanIds, s.NumberlessAsSeries)
+        + (s.Type == GuideSource.SchedulesDirect && (s.FillFromOtherLineups || s.ChannelFallbacks.Trim().Length > 0)
+            ? "|fb:" + s.FillFromOtherLineups + ":" + string.Join(";", ChannelFallback.Parse(s.ChannelFallbacks).Select(f => f.Number + "=" + f.Target))
+            : string.Empty)
         + (s.Clean && s.MakeIds ? "|ids" : string.Empty)
         + (s.Clean && s.NumbersFromTvMaze ? "|tvmaze" : string.Empty)
         + (numbers is null ? string.Empty : "|" + string.Join(',', numbers.OrderBy(n => n, StringComparer.Ordinal)));

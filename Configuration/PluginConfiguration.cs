@@ -72,6 +72,21 @@ public class GuideSource
     /// </summary>
     public bool NumberlessAsSeries { get; set; } = true;
 
+    /// <summary>
+    /// Schedules Direct: a tuner channel whose number isn't in the lineup takes its guide from the
+    /// station that has that number in another lineup of the account (AMC+ is 557 on DirecTV
+    /// satellite but not on DIRECTV STREAM).
+    /// </summary>
+    public bool FillFromOtherLineups { get; set; } = true;
+
+    /// <summary>
+    /// Schedules Direct: where channels the lineup lacks get their guide, one per line:
+    /// "557.2 = 115945" (a Schedules Direct station in any lineup of the account) or
+    /// "557.1 = fastchannels: directv.3346" (a channel of another guide source here, by its id).
+    /// These come before <see cref="FillFromOtherLineups"/>.
+    /// </summary>
+    public string ChannelFallbacks { get; set; } = string.Empty;
+
     /// <summary>Keep a Jellyfin guide provider pointing here, limited to <see cref="Tuners"/>.</summary>
     public bool ManageProvider { get; set; }
 

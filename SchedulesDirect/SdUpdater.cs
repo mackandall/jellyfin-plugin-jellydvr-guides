@@ -68,6 +68,54 @@ public sealed class SdUpdater
 
     public string ProgramPath(string programId) => Path.Combine(Root, "programs", Safe(programId) + ".json");
 
+    private string FallbackPath => Path.Combine(Root, "fallback-stations.json");
+
+    // Stations of other lineups that guides use for channels their own lineup lacks, by guide source.
+    private Dictionary<string, List<string>> FallbackStations()
+    {
+        try
+        {
+            return File.Exists(FallbackPath)
+                ? System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, List<string>>>(File.ReadAllText(FallbackPath)) ?? new()
+                : new();
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException)
+        {
+            return new();
+        }
+    }
+
+    /// <summary>
+    /// Records the stations a guide source takes channels from outside its lineup. True when that
+    /// adds a station the local copy hasn't been updated for (an update should follow).
+    /// </summary>
+    public bool SetFallbackStations(string sourceId, IEnumerable<string> stations)
+    {
+        var list = stations.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
+        var all = FallbackStations();
+        var before = all.TryGetValue(sourceId, out var old) ? old : new List<string>();
+        if (before.SequenceEqual(list))
+        {
+            return false;
+        }
+
+        if (list.Count == 0)
+        {
+            all.Remove(sourceId);
+        }
+        else
+        {
+            all[sourceId] = list;
+        }
+
+        Directory.CreateDirectory(Root);
+        File.WriteAllText(FallbackPath, System.Text.Json.JsonSerializer.Serialize(all));
+        return list.Except(before).Any();
+    }
+
+    private string ExtraStamp(IEnumerable<string> extras) =>
+        extras.Any() ? "|" + string.Join(",", extras.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal)) : string.Empty;
+
     /// <summary>The account's lineups as last fetched (from the cached status).</summary>
     public JsonArray? CachedLineups()
     {
@@ -92,6 +140,10 @@ public sealed class SdUpdater
             var sdSources = cfg.Sources.Where(x => x.Type == GuideSource.SchedulesDirect && x.Lineup.Trim().Length > 0).ToList();
             var used = sdSources.Select(x => x.Lineup.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var usedList = string.Join(",", used.OrderBy(u => u, StringComparer.OrdinalIgnoreCase));
+            // Stations of other lineups that guides take channels from (they're in the account, so
+            // Schedules Direct gives their schedules too).
+            var extras = FallbackStations().Values.SelectMany(v => v).Distinct(StringComparer.Ordinal).ToList();
+            usedList += ExtraStamp(extras);
 
             // The stamp holds the lineups it covered: a guide switched to another lineup updates at once.
             var stamp = Path.Combine(Root, "updated");
@@ -133,6 +185,20 @@ public sealed class SdUpdater
             File.WriteAllText(Path.Combine(Root, "lineups.json"), (listed["lineups"] ?? new JsonArray()).ToJsonString());
             progress?.Report(5);
 
+            // The other lineups' channel maps too (not their schedules): a channel a guide's own
+            // lineup lacks is looked up in them by number.
+            foreach (var l in lineups.Where(l => !used.Contains(l["lineup"]!.ToString())))
+            {
+                var id = l["lineup"]!.ToString();
+                var path = LineupPath(id);
+                JsonNode? map = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
+                if (map is null || map["metadata"]?["modified"]?.ToString() != l["modified"]?.ToString())
+                {
+                    File.WriteAllText(path, (await _client.GetAsync(cfg, "lineups/" + id, ct).ConfigureAwait(false)).ToJsonString());
+                    _logger.LogInformation("Schedules Direct: lineup {Lineup} fetched (for channels other guides lack)", id);
+                }
+            }
+
             lineups = lineups.Where(l => used.Contains(l["lineup"]!.ToString())).ToList();
 
             var stations = new HashSet<string>();
@@ -156,6 +222,11 @@ public sealed class SdUpdater
                         stations.Add(s);
                     }
                 }
+            }
+
+            foreach (var extra in extras)
+            {
+                stations.Add(extra);
             }
 
             progress?.Report(10);

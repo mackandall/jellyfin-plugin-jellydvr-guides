@@ -169,6 +169,12 @@
                     </div>
                 </div>
                 <label class="jg-check"><input id="SrcNumberless" type="checkbox" /><span>Shows without episode numbers count as series<br /><span class="fieldDescription">News, talk and magazine shows (and some episodes) come without season/episode numbers, and Jellyfin then offers no Record series for them. This gives them a stand-in episode number 0, which some screens may show.</span></span></label>
+                <label class="jg-check"><input id="SrcFillOther" type="checkbox" /><span>Fill channels this lineup lacks from your other lineups<br /><span class="fieldDescription">A tuner channel whose number isn't in this lineup takes the guide of the station with that number in another lineup on your account (AMC+ is 557 on DirecTV satellite but not on DIRECTV STREAM).</span></span></label>
+                <div class="inputContainer">
+                    <label class="inputLabel" for="SrcFallbacks">Guides for channels the lineup lacks</label>
+                    <textarea id="SrcFallbacks" class="emby-textarea" rows="3" style="width:100%;font-family:monospace;" placeholder="557.2 = 115945&#10;557.1 = fastchannels: directv.3346"></textarea>
+                    <div class="fieldDescription">One per line: a channel number, then a Schedules Direct station id from any lineup on your account, or another guide source here and its channel id (as in its guide file). These come before the setting above.</div>
+                </div>
                 <div class="jg-box fieldDescription">Uses the Schedules Direct account below the sources. No cleaning step: the plugin writes this guide itself, with the ids and categories Jellyfin needs.</div>
             </div>
 

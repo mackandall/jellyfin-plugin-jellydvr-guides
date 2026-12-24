@@ -129,6 +129,15 @@ public sealed class GuideService
                 // Schedules Direct: rewritten only after the local copy was updated.
                 ? File.Exists(guidePath) && File.Exists(stamp) && File.GetLastWriteTimeUtc(guidePath) >= File.GetLastWriteTimeUtc(stamp)
                 : File.Exists(guidePath) && File.GetLastWriteTimeUtc(guidePath) >= DateTime.UtcNow.AddMinutes(-Math.Max(0, cfg.MinRefetchMinutes)));
+            // A channel taken from another source's guide: stale once that copy is newer.
+            if (fresh && fromSd)
+            {
+                fresh = ChannelFallback.Parse(source.ChannelFallbacks)
+                    .Where(f => f.Source is not null)
+                    .Select(f => FallbackGuidePath(f.Source!, source.Id))
+                    .All(p => p is null || !File.Exists(p) || File.GetLastWriteTimeUtc(p) <= File.GetLastWriteTimeUtc(guidePath));
+            }
+
             if (!force && fresh)
             {
                 return guidePath;
@@ -142,12 +151,20 @@ public sealed class GuideService
                     // (Jellyfin would otherwise keep the error reply as its guide). The updater
                     // only goes to Schedules Direct when the lineups in use changed or a day passed.
                     var lineup = source.Lineup.Trim();
-                    if (!File.Exists(_sd.LineupPath(lineup)) || !File.Exists(stamp) || !File.ReadAllText(stamp).Split(',').Contains(lineup, StringComparer.OrdinalIgnoreCase))
+                    if (!File.Exists(_sd.LineupPath(lineup)) || !File.Exists(stamp) || !File.ReadAllText(stamp).Split('|')[0].Split(',').Contains(lineup, StringComparer.OrdinalIgnoreCase))
                     {
                         await _sd.UpdateAsync(false, null, cancellationToken).ConfigureAwait(false);
                     }
 
-                    WriteFromSd(source, guidePath, imageBase ?? "http://localhost:8096/", numbers, cancellationToken);
+                    // Channels the lineup lacks: stations from other lineups need their schedules
+                    // in the local copy, so the updater is told of them (and runs if they're new).
+                    var fallbacks = ChannelFallback.Resolve(_sd, lineup, numbers, source);
+                    if (_sd.SetFallbackStations(source.Id, fallbacks.Select(f => f.Station).OfType<string>()))
+                    {
+                        await _sd.UpdateAsync(false, null, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    WriteFromSd(source, guidePath, imageBase ?? "http://localhost:8096/", numbers, fallbacks, cancellationToken);
                 }
                 else
                 {
@@ -178,9 +195,27 @@ public sealed class GuideService
         }
     }
 
+    // Another source's last good copy, for a fallback channel (never this source itself).
+    private string? FallbackGuidePath(string id, string self)
+    {
+        if (string.Equals(id, self, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        try
+        {
+            return _copies.PathOf(id);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     // A Schedules Direct lineup from the local copy. No cleaning: the writer gives Jellyfin
     // what it needs already.
-    private void WriteFromSd(GuideSource source, string guidePath, string imageBase, ISet<string>? numbers, CancellationToken cancellationToken)
+    private void WriteFromSd(GuideSource source, string guidePath, string imageBase, ISet<string>? numbers, IReadOnlyList<ChannelFallback> fallbacks, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_copies.Directory);
         var tempPath = guidePath + ".tmp";
@@ -190,7 +225,7 @@ public sealed class GuideService
             int programmes, channels, inLineup;
             using (var output = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                (programmes, channels, inLineup) = SdGuideWriter.Write(_sd, source.Lineup.Trim(), Math.Clamp(source.Days, 1, 21), imageBase, output, cancellationToken, numbers, source.NumberlessAsSeries);
+                (programmes, channels, inLineup) = SdGuideWriter.Write(_sd, source.Lineup.Trim(), Math.Clamp(source.Days, 1, 21), imageBase, output, cancellationToken, numbers, source.NumberlessAsSeries, fallbacks, id => FallbackGuidePath(id, source.Id));
             }
 
             if (programmes == 0)
